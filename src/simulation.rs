@@ -75,8 +75,14 @@ impl std::str::FromStr for ColorMode {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 struct Rgb(u8, u8, u8);
+
+#[derive(Clone, Copy)]
+struct BeachColor {
+    foreground: Rgb,
+    background: Rgb,
+}
 
 const PALETTE_STOPS: &[(&str, &[Rgb])] = &[
     (
@@ -174,6 +180,7 @@ pub struct Theme {
     palette: String,
     ramp: String,
     mode: ColorMode,
+    colors: Vec<Rgb>,
     escapes: Vec<String>,
     glyphs: Vec<char>,
 }
@@ -193,7 +200,7 @@ impl Theme {
         let colors = interpolate(stops);
         let mut escapes = Vec::with_capacity(HEIGHT_LEVELS);
         let mut glyphs = Vec::with_capacity(HEIGHT_LEVELS);
-        for (index, Rgb(red, green, blue)) in colors.into_iter().enumerate() {
+        for (index, Rgb(red, green, blue)) in colors.iter().copied().enumerate() {
             let escape = match mode {
                 ColorMode::Truecolor => format!("\x1b[38;2;{red};{green};{blue}m"),
                 ColorMode::Ansi256 => format!("\x1b[38;5;{}m", rgb_to_256(red, green, blue)),
@@ -206,6 +213,7 @@ impl Theme {
             palette: palette.to_owned(),
             ramp: ramp.to_owned(),
             mode,
+            colors,
             escapes,
             glyphs,
         }
@@ -221,6 +229,80 @@ impl Theme {
 
     pub fn color_mode(&self) -> ColorMode {
         self.mode
+    }
+
+    fn beach_colors(&self) -> [BeachColor; 10] {
+        [
+            BeachColor {
+                foreground: self.colors[42],
+                background: self.colors[34],
+            },
+            BeachColor {
+                foreground: Rgb(239, 248, 243),
+                background: self.colors[34],
+            },
+            BeachColor {
+                foreground: self.colors[16],
+                background: self.colors[6],
+            },
+            BeachColor {
+                foreground: self.colors[28],
+                background: self.colors[18],
+            },
+            BeachColor {
+                foreground: self.colors[39],
+                background: self.colors[29],
+            },
+            BeachColor {
+                foreground: Rgb(242, 255, 249),
+                background: self.colors[38],
+            },
+            BeachColor {
+                foreground: Rgb(159, 126, 81),
+                background: Rgb(205, 179, 132),
+            },
+            BeachColor {
+                foreground: Rgb(171, 137, 87),
+                background: Rgb(239, 216, 157),
+            },
+            BeachColor {
+                foreground: Rgb(183, 150, 99),
+                background: Rgb(249, 231, 183),
+            },
+            BeachColor {
+                foreground: Rgb(255, 252, 226),
+                background: Rgb(255, 239, 181),
+            },
+        ]
+    }
+
+    fn beach_escape(&self, color: BeachColor) -> String {
+        let BeachColor {
+            foreground: Rgb(fr, fg, fb),
+            background: Rgb(br, bg, bb),
+        } = color;
+        match self.mode {
+            ColorMode::Truecolor => {
+                format!("\x1b[38;2;{fr};{fg};{fb};48;2;{br};{bg};{bb}m")
+            }
+            ColorMode::Ansi256 => format!(
+                "\x1b[38;5;{};48;5;{}m",
+                rgb_to_256(fr, fg, fb),
+                rgb_to_256(br, bg, bb)
+            ),
+            ColorMode::None => String::new(),
+        }
+    }
+
+    fn ascii_glyph(&self, level: usize) -> char {
+        let glyph = self.glyphs[level.min(HEIGHT_LEVELS - 1)];
+        if glyph.is_ascii() {
+            glyph
+        } else {
+            const ASCII_RAMP: &[u8] = b" .:-=+*#%@";
+            ASCII_RAMP[level.min(HEIGHT_LEVELS - 1) * (ASCII_RAMP.len() - 1) / (HEIGHT_LEVELS - 1)]
+                as char
+        }
     }
 
     pub fn frame(
@@ -758,6 +840,185 @@ impl Spiral {
     }
 }
 
+struct Beach {
+    width: usize,
+    height: usize,
+    phase: f64,
+    wind: f64,
+}
+
+struct BeachColumn {
+    shore: f64,
+    wave_offset: f64,
+    cloud_offset: f64,
+    wash: f64,
+    near_shore: f64,
+    runup: f64,
+    sun_dx: f64,
+}
+
+impl Beach {
+    fn new(rng: &mut Rng) -> Self {
+        Self {
+            width: 0,
+            height: 0,
+            phase: rng.range(0.0, 2.0 * PI),
+            wind: rng.range(-0.15, 0.15),
+        }
+    }
+
+    fn resize(&mut self, width: usize, height: usize) {
+        self.width = width;
+        self.height = height;
+    }
+
+    fn randomize(&mut self, rng: &mut Rng) {
+        self.phase = rng.range(0.0, 2.0 * PI);
+        self.wind = rng.range(-0.15, 0.15);
+    }
+
+    fn poke(&mut self, rng: &mut Rng) {
+        self.wind = (self.wind + rng.range(-0.08, 0.08)).clamp(-0.35, 0.35);
+        self.phase += rng.range(-0.5, 0.5);
+    }
+
+    fn frame(&self, theme: &Theme, time: f64, gain: f64, hud: Option<&str>) -> String {
+        let colors = theme.beach_colors();
+        let escapes: Vec<String> = colors
+            .iter()
+            .copied()
+            .map(|color| theme.beach_escape(color))
+            .collect();
+        let mut output =
+            String::with_capacity(self.width.saturating_mul(self.height).saturating_mul(12));
+        output.push_str("\x1b[H");
+        let horizon = (self.height as f64 * 0.3).max(1.0);
+        let base_shore = (self.height as f64 * 0.65).clamp(horizon + 1.0, self.height as f64 - 1.0);
+        let shoreline_amplitude = (self.height as f64 * 0.018).max(0.45);
+        let surge_scale = gain.abs().clamp(0.25, 2.5);
+        let sun_x = self.width as f64 * 0.78;
+        let sun_y = horizon * 0.48;
+        let columns: Vec<BeachColumn> = (0..self.width)
+            .map(|x| {
+                let px = x as f64;
+                let column_phase = px * 0.047 + self.phase;
+                let shore = (base_shore
+                    + shoreline_amplitude * (column_phase + time * 0.22).sin()
+                    + shoreline_amplitude * 0.42 * (px * 0.091 - time * 0.31).sin())
+                .clamp(horizon + 1.0, self.height as f64 - 1.0);
+                BeachColumn {
+                    shore,
+                    wave_offset: (px * 0.067 + self.phase).sin() * 1.25 + px * self.wind,
+                    cloud_offset: (px * 0.083 + self.phase).sin(),
+                    wash: (px * 0.16 - time * 1.8 + self.phase).sin(),
+                    near_shore: 1.3
+                        + surge_scale * (0.65 + 0.55 * (column_phase + time).sin().abs()),
+                    runup: surge_scale * (0.65 + 0.42 * (column_phase + time * 1.15).sin().abs()),
+                    sun_dx: px - sun_x,
+                }
+            })
+            .collect();
+        for y in 0..self.height {
+            let mut previous = usize::MAX;
+            for (x, column) in columns.iter().enumerate() {
+                let px = x as f64;
+                let py = y as f64;
+                let shore = column.shore;
+                let mut glyph_level = 0;
+                let mut literal_glyph = None;
+                let tone = if py < horizon {
+                    let cloud_shape =
+                        column.cloud_offset + (px * 0.041 - py * 0.39 + self.phase * 0.7).sin();
+                    let cloud_band = py > horizon * 0.22 && py < horizon * 0.86;
+                    if cloud_band && cloud_shape > 1.12 && (x + y * 3) % 7 != 0 {
+                        glyph_level = 17;
+                        1
+                    } else {
+                        0
+                    }
+                } else if py < shore {
+                    let depth = (shore - py) * ASPECT;
+                    let wave_phase = depth * 0.43 + time * 2.35 + column.wave_offset;
+                    let front = wave_phase.rem_euclid(7.5);
+                    let texture = (px * 0.19 + py * 0.72 - time * 2.0 + self.phase).sin()
+                        + 0.34 * (px * 0.31 - py * 1.08 + time * 1.37).sin();
+                    if depth < column.near_shore && texture > -0.72 {
+                        glyph_level = 43;
+                        5
+                    } else if depth < 7.0 && (front < 0.23 || front > 7.27) {
+                        glyph_level = 39;
+                        5
+                    } else if depth < 3.6 {
+                        glyph_level = if texture > 0.25 { 31 } else { 23 };
+                        4
+                    } else if depth > (shore - horizon) * ASPECT * 0.62 {
+                        glyph_level = if texture > 0.52 { 24 } else { 16 };
+                        2
+                    } else {
+                        glyph_level = if texture > 0.52 { 32 } else { 22 };
+                        3
+                    }
+                } else {
+                    let beach_distance = (py - shore) * ASPECT;
+                    if beach_distance < column.runup && column.wash > -0.2 {
+                        glyph_level = 38;
+                        5
+                    } else if beach_distance < 4.0 {
+                        let grain = (x.wrapping_mul(31) + y.wrapping_mul(17) + x * y * 3) % 13;
+                        if grain < 3 {
+                            glyph_level = 11 + grain;
+                        }
+                        6
+                    } else {
+                        let grain = (x.wrapping_mul(37) + y.wrapping_mul(19) + x * y * 5) % 17;
+                        if grain == 0 {
+                            glyph_level = 13;
+                        } else if grain == 4 || grain == 9 {
+                            glyph_level = 9;
+                        }
+                        if y < self.height * 4 / 5 {
+                            7
+                        } else {
+                            8
+                        }
+                    }
+                };
+                let sun_distance = (column.sun_dx.powi(2) + ((py - sun_y) * ASPECT).powi(2)).sqrt();
+                let tone = if py < horizon && sun_distance < 2.4 {
+                    literal_glyph = Some(if sun_distance < 0.9 { 'O' } else { '.' });
+                    9
+                } else {
+                    tone
+                };
+                if theme.mode != ColorMode::None && tone != previous {
+                    output.push_str(&escapes[tone]);
+                    previous = tone;
+                }
+                output.push(literal_glyph.unwrap_or_else(|| theme.ascii_glyph(glyph_level)));
+            }
+            output.push_str("\x1b[K");
+            if y + 1 < self.height {
+                output.push_str("\r\n");
+            }
+        }
+        if let Some(hud) = hud {
+            output.push_str(&format!(
+                "\x1b[{};1H\x1b[0m\x1b[7m {} \x1b[0m\x1b[K",
+                self.height,
+                hud.chars()
+                    .take(self.width.saturating_sub(2))
+                    .collect::<String>()
+            ));
+        }
+        output.push_str("\x1b[0m");
+        output
+    }
+
+    fn status(&self) -> String {
+        format!("swell {:.2}", 1.0 + self.wind.abs())
+    }
+}
+
 pub(super) struct Scene {
     kind: SceneKind,
     rng: Rng,
@@ -768,6 +1029,7 @@ enum SceneKind {
     Ripples(Ripples),
     Interference(Interference),
     Spiral(Spiral),
+    Beach(Beach),
 }
 
 impl Scene {
@@ -777,6 +1039,7 @@ impl Scene {
             "ripples" => SceneKind::Ripples(Ripples::new()),
             "interference" => SceneKind::Interference(Interference::new()),
             "spiral" => SceneKind::Spiral(Spiral::new()),
+            "beach" => SceneKind::Beach(Beach::new(&mut rng)),
             _ => SceneKind::Ocean(Ocean::new(&mut rng)),
         };
         Self { kind, rng }
@@ -788,6 +1051,7 @@ impl Scene {
             SceneKind::Ripples(..) => "ripples",
             SceneKind::Interference(..) => "interference",
             SceneKind::Spiral(..) => "spiral",
+            SceneKind::Beach(..) => "beach",
         }
     }
 
@@ -799,6 +1063,7 @@ impl Scene {
                 scene.resize(width, height, &mut self.rng);
             }
             SceneKind::Spiral(scene) => scene.resize(width, height),
+            SceneKind::Beach(scene) => scene.resize(width, height),
         }
     }
 
@@ -808,7 +1073,24 @@ impl Scene {
             SceneKind::Ripples(scene) => scene.field(out, time, &mut self.rng),
             SceneKind::Interference(scene) => scene.field(out, time),
             SceneKind::Spiral(scene) => scene.field(out, time),
+            SceneKind::Beach(_) => out.iter_mut().for_each(|row| row.fill(0.0)),
         }
+    }
+
+    pub fn render(
+        &mut self,
+        theme: &Theme,
+        rows: &mut [Vec<f64>],
+        (width, height): (usize, usize),
+        time: f64,
+        gain: f64,
+        hud: Option<&str>,
+    ) -> String {
+        if let SceneKind::Beach(scene) = &self.kind {
+            return scene.frame(theme, time, gain, hud);
+        }
+        self.field(rows, time);
+        theme.frame(rows, width, height, gain, hud)
     }
 
     pub fn randomize(&mut self) {
@@ -817,6 +1099,7 @@ impl Scene {
             SceneKind::Ripples(scene) => scene.randomize(),
             SceneKind::Interference(scene) => scene.randomize(&mut self.rng),
             SceneKind::Spiral(scene) => scene.randomize(&mut self.rng),
+            SceneKind::Beach(scene) => scene.randomize(&mut self.rng),
         }
     }
 
@@ -826,6 +1109,7 @@ impl Scene {
             SceneKind::Ripples(scene) => scene.add_drop(time, &mut self.rng),
             SceneKind::Interference(scene) => scene.poke(&mut self.rng),
             SceneKind::Spiral(scene) => scene.poke(),
+            SceneKind::Beach(scene) => scene.poke(&mut self.rng),
         }
     }
 
@@ -835,6 +1119,7 @@ impl Scene {
             SceneKind::Ripples(scene) => scene.status(),
             SceneKind::Interference(scene) => scene.status(),
             SceneKind::Spiral(scene) => scene.status(),
+            SceneKind::Beach(scene) => scene.status(),
         }
     }
 }
@@ -865,5 +1150,19 @@ mod tests {
         let plain =
             Theme::new("mono", "classic", ColorMode::None).frame(&[vec![0.0]], 1, 1, 1.0, None);
         assert!(!plain.contains("\x1b[38;"));
+    }
+
+    #[test]
+    fn beach_is_animated_ascii_with_light_sand() {
+        let theme = Theme::new("ocean", "blocks", ColorMode::Truecolor);
+        let mut scene = Scene::new("beach", 23);
+        scene.resize(80, 24);
+        let mut rows = vec![vec![0.0; 80]; 24];
+        let first = scene.render(&theme, &mut rows, (80, 24), 0.0, 1.0, None);
+        let next = scene.render(&theme, &mut rows, (80, 24), 0.7, 1.0, None);
+
+        assert!(first.is_ascii());
+        assert!(first.contains("48;2;239;216;157"));
+        assert_ne!(first, next);
     }
 }

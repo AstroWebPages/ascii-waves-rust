@@ -15,7 +15,11 @@ Choose a scene, palette, and character ramp:
 ```sh
 cargo run --release -- --mode ripples --palette ice --ramp blocks
 cargo run --release -- --mode spiral --palette magma --speed 0.4 --no-hud
+cargo run --release -- --mode beach --fps 60
 ```
+
+The `beach` scene draws a moving shoreline with advancing foam and pale yellow
+ASCII sand. It uses ASCII characters even when a Unicode ramp is selected.
 
 `--frames N` renders a fixed number of frames and exits, which is useful for
 capturing output and automated checks:
@@ -32,7 +36,7 @@ executable does not invoke Python or use the image-capture tools.
 | Option | Values / default |
 | --- | --- |
 | `-h`, `--help` | Show this help |
-| `-m`, `--mode` | `ocean`, `ripples`, `interference`, `spiral` (`ocean`) |
+| `-m`, `--mode` | `ocean`, `ripples`, `interference`, `spiral`, `beach` (`ocean`) |
 | `-p`, `--palette` | `ocean`, `sunset`, `neon`, `magma`, `ice`, `matrix`, `ember`, `mono` (`ocean`) |
 | `-a`, `--ramp` | `classic`, `ascii`, `blocks`, `shade`, `dots`, `sea` (`classic`) |
 | `--color` | `truecolor`, `256`, `none` (auto-detected; `NO_COLOR` is honored) |

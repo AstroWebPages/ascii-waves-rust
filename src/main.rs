@@ -8,7 +8,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-const SCENES: [&str; 4] = ["ocean", "ripples", "interference", "spiral"];
+const SCENES: [&str; 5] = ["ocean", "ripples", "interference", "spiral", "beach"];
 const PALETTES: [&str; 8] = [
     "ocean", "sunset", "neon", "magma", "ice", "matrix", "ember", "mono",
 ];
@@ -56,7 +56,7 @@ fn main() {
                 std::process::exit(1);
             }
         }
-        Ok(None) => {}
+        Ok(None) => println!("{}", usage()),
         Err(error) => {
             eprintln!("waves: {error}\n\n{}", usage());
             std::process::exit(2);
@@ -234,7 +234,6 @@ fn run_batch(
             state.helping = false;
             continue;
         }
-        state.scene.field(&mut state.rows, state.elapsed);
         let hud = state.show_hud.then(|| {
             hud_text(
                 &state.scene,
@@ -245,10 +244,11 @@ fn run_batch(
                 state.fps_avg,
             )
         });
-        let frame = state.theme.frame(
-            &state.rows,
-            state.width,
-            state.height,
+        let frame = state.scene.render(
+            &state.theme,
+            &mut state.rows,
+            (state.width, state.height),
+            state.elapsed,
             state.gain,
             hud.as_deref(),
         );
@@ -358,7 +358,6 @@ fn run_interactive(
             thread::sleep(Duration::from_millis(50));
             continue;
         }
-        state.scene.field(&mut state.rows, state.elapsed);
         let hud = state.show_hud.then(|| {
             hud_text(
                 &state.scene,
@@ -369,10 +368,11 @@ fn run_interactive(
                 state.fps_avg,
             )
         });
-        let frame = state.theme.frame(
-            &state.rows,
-            state.width,
-            state.height,
+        let frame = state.scene.render(
+            &state.theme,
+            &mut state.rows,
+            (state.width, state.height),
+            state.elapsed,
             state.gain,
             hud.as_deref(),
         );
@@ -454,7 +454,7 @@ fn help_text() -> String {
 fn usage() -> &'static str {
     "Usage: waves [OPTIONS]\n\
      \n\
-     -m, --mode MODE       ocean | ripples | interference | spiral\n\
+     -m, --mode MODE       ocean | ripples | interference | spiral | beach\n\
      -p, --palette NAME    ocean | sunset | neon | magma | ice | matrix | ember | mono\n\
      -a, --ramp NAME       classic | ascii | blocks | shade | dots | sea\n\
          --color MODE      truecolor | 256 | none (NO_COLOR is honored)\n\
@@ -487,6 +487,9 @@ mod tests {
 
         assert!(parse_args(["--fps", "0"].into_iter().map(str::to_owned)).is_err());
         assert!(parse_args(["--palette", "unknown"].into_iter().map(str::to_owned)).is_err());
+        assert!(parse_args(["--help"].into_iter().map(str::to_owned))
+            .expect("help option")
+            .is_none());
     }
 
     #[test]
